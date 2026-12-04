@@ -217,6 +217,49 @@ func TestVoiceProfileUnknownSpeakerUsesDefaultAtOnce(t *testing.T) {
 	}
 }
 
+// Bridge says nobody was recognised: personal music is refused after the
+// wait, the account stays as it was, and the name cannot become a profile.
+func TestVoiceProfileUnnamedSpeakerRefused(t *testing.T) {
+	shortHintTimes(t)
+	s := profileServer(t)
+	s.profileCommand("anna")
+	s.listenAt.Store(time.Now().UnixNano())
+	if out := s.profileCommand(unnamedSpeaker); out.Error != "" || s.catalog.activeProfile() != "anna" {
+		t.Fatalf("unnamed hint must keep the account: %+v, %s", out, s.catalog.activeProfile())
+	}
+	start := time.Now()
+	ctx, named := s.voiceProfile(context.Background())
+	if waited := time.Since(start); named || waited < 140*time.Millisecond || ctx == nil || s.catalog.activeProfile() != "anna" {
+		t.Fatalf("unnamed: named=%t waited %v profile %s", named, waited, s.catalog.activeProfile())
+	}
+	if validProfile(unnamedSpeaker) == nil {
+		t.Fatal("a profile named like the unnamed hint must be rejected")
+	}
+}
+
+// A match after «nobody recognised» within the wait still names the speaker.
+func TestVoiceProfileNameAfterUnnamed(t *testing.T) {
+	shortHintTimes(t)
+	s := profileServer(t)
+	s.listenAt.Store(time.Now().UnixNano())
+	s.profileCommand(unnamedSpeaker)
+	time.AfterFunc(40*time.Millisecond, func() { s.profileCommand("anna") })
+	if _, named := s.voiceProfile(context.Background()); !named || s.catalog.activeProfile() != "anna" {
+		t.Fatalf("late name: named=%t profile %s", named, s.catalog.activeProfile())
+	}
+}
+
+// An «unnamed» hint from an earlier utterance does not refuse this one.
+func TestVoiceProfileStaleUnnamedFallsBack(t *testing.T) {
+	shortHintTimes(t)
+	s := profileServer(t)
+	s.profileCommand(unnamedSpeaker)
+	s.listenAt.Store(time.Now().Add(1500 * time.Millisecond).UnixNano())
+	if _, named := s.voiceProfile(context.Background()); !named || s.catalog.activeProfile() != defaultProfile {
+		t.Fatalf("stale unnamed: named=%t profile %s", named, s.catalog.activeProfile())
+	}
+}
+
 func TestPersonalActionsAndProfileFlag(t *testing.T) {
 	for _, c := range []struct {
 		action, query string

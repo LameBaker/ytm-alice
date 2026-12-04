@@ -24,6 +24,17 @@ const defaultProfile = "default"
 
 var profileNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
+// unnamedSpeaker is the hint Quasar Bridge sends when an utterance ended with
+// nobody named (its voicelabel.UnknownProfile). It is not an account: plain
+// music keeps the current one, and personal music is refused with
+// unnamedAnswer instead of playing the default account's likes to whoever
+// spoke (30.11.2026: Anna's short «мои лайки» went unrecognised and played
+// Owner's). No profile may take this name.
+const (
+	unnamedSpeaker = "unknown"
+	unnamedAnswer  = "Не узнала голос — скажи ещё раз, чуть ближе."
+)
+
 // A hint names the speaker of the current utterance. Personal voice actions
 // (recommendations, likes, playlists) use a hint not older than this and wait
 // this long for one; without it they use the default profile.
@@ -75,6 +86,9 @@ func profileKey(name string) string {
 }
 
 func validProfile(name string) error {
+	if name == unnamedSpeaker {
+		return errors.New("имя профиля " + unnamedSpeaker + " занято: так Quasar Bridge называет неузнанный голос")
+	}
 	if name == defaultProfile || profileNamePattern.MatchString(name) {
 		return nil
 	}
@@ -359,7 +373,9 @@ func personalAction(action, query string) bool {
 // and fall back to default. A hint from before the utterance started (another
 // person a few seconds ago) does not count. The returned context is pinned to
 // the chosen profile: the next speaker's hint does not change this request.
-func (s *Server) voiceProfile(ctx context.Context) context.Context {
+// named is false when Bridge said nobody was recognised and no name came
+// within the wait: the caller refuses instead of playing anyone's library.
+func (s *Server) voiceProfile(ctx context.Context) (pinned context.Context, named bool) {
 	started := time.Unix(0, s.listenAt.Load())
 	if s.listenAt.Load() == 0 {
 		started = time.Time{}
@@ -367,26 +383,45 @@ func (s *Server) voiceProfile(ctx context.Context) context.Context {
 	began := time.Now()
 	timer := time.NewTimer(profileHintWait)
 	defer timer.Stop()
+	unnamed := false
 	for {
 		at, name, wake := s.catalog.hint()
 		// Bridge may know the speaker a moment before the station reports
 		// listening; allow a second of slack.
-		if !at.IsZero() && time.Since(at) <= profileHintFresh && (started.IsZero() || !at.Before(started.Add(-time.Second))) {
+		fresh := !at.IsZero() && time.Since(at) <= profileHintFresh && (started.IsZero() || !at.Before(started.Add(-time.Second)))
+		// «Nobody recognised» comes at the end of ASR, and a match can still
+		// follow it: wait out the rest of profileHintWait for a name.
+		unnamed = fresh && name == unnamedSpeaker
+		if fresh && !unnamed {
 			if s.catalog.activeProfile() == name {
 				log.Printf("voice profile: %s (hint, waited %d ms)", name, time.Since(began).Milliseconds())
-				return s.catalog.pinProfile(ctx, name)
+				return s.catalog.pinProfile(ctx, name), true
 			}
 			// The speaker has no profile here (auth-profile failed): their
 			// personal music is not the previous speaker's either.
-			return s.fallbackProfile(ctx, "hint "+name+" unknown")
+			return s.fallbackProfile(ctx, "hint "+name+" unknown"), true
 		}
 		select {
 		case <-wake:
 		case <-timer.C:
-			return s.fallbackProfile(ctx, "no fresh hint")
+			if unnamed {
+				log.Printf("voice profile: refused (speaker not recognised, waited %d ms)", time.Since(began).Milliseconds())
+				return ctx, false
+			}
+			return s.fallbackProfile(ctx, "no fresh hint"), true
 		case <-ctx.Done():
-			return ctx
+			return ctx, true
 		}
+	}
+}
+
+// sayUnnamed answers a personal voice action whose speaker Bridge did not
+// recognise.
+func (s *Server) sayUnnamed() {
+	s.speechMu.Lock()
+	defer s.speechMu.Unlock()
+	if err := speakOwned(unnamedAnswer); err != nil {
+		log.Print("unnamed speaker answer not confirmed")
 	}
 }
 
@@ -405,6 +440,12 @@ func (s *Server) fallbackProfile(ctx context.Context, reason string) context.Con
 // action of that person does not borrow the previous speaker's account.
 func (s *Server) profileCommand(name string) response {
 	name = profileKey(name)
+	if name == unnamedSpeaker {
+		// Nobody recognised: remember it for personal actions, keep the account.
+		s.catalog.noteHint(name)
+		status := s.catalog.authStatus()
+		return response{Auth: &status}
+	}
 	if err := validProfile(name); err != nil {
 		return response{Error: err.Error()}
 	}

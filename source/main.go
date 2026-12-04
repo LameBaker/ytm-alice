@@ -429,7 +429,11 @@ func (s *Server) command(ctx context.Context, r request) response {
 		if personalAction(a, q) {
 			// Anna's «мои лайки» play from her account: wait for the
 			// speaker hint from Quasar Bridge (profiles.go).
-			ctx = s.voiceProfile(ctx)
+			var named bool
+			if ctx, named = s.voiceProfile(ctx); !named {
+				s.sayUnnamed()
+				return response{Error: "голос не узнан"}
+			}
 		}
 		time.Sleep(120 * time.Millisecond)
 		return s.command(ctx, request{Action: a, Query: q})
@@ -846,7 +850,11 @@ func (s *Server) voiceLoop(ctx context.Context) {
 			c, cancel := context.WithTimeout(ctx, 45*time.Second)
 			defer cancel()
 			if personalAction(req.Action, req.Query) {
-				c = s.voiceProfile(c)
+				var named bool
+				if c, named = s.voiceProfile(c); !named {
+					s.sayUnnamed()
+					return
+				}
 			}
 			if res := s.command(c, req); res.Error != "" {
 				log.Print("voice takeover failed: " + logSafe(res.Error))
