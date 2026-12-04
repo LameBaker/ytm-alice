@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"time"
 )
 
@@ -148,9 +149,36 @@ func speakOwned(text string) error {
 	return nativeSpeech(text, true)
 }
 
+// ownSpeech — идёт своя фраза ytm-alice поверх музыки; speechDuck приглушает и возвращает плеер (ставит сервер).
+var (
+	ownSpeech  atomic.Bool
+	speechDuck func(on bool)
+)
+
+// holdDuck приглушает музыку до конца своей фразы: с момента, как команда узнана, а не с начала речи —
+// иначе между отменой диалога Алисы (она «свободна», громкость назад) и фразой музыка рывком возвращалась.
+// Страховка — 20 с, если фраза так и не прозвучала.
+func holdDuck() {
+	ownSpeech.Store(true)
+	if speechDuck != nil {
+		speechDuck(true)
+	}
+	time.AfterFunc(20*time.Second, releaseDuck)
+}
+
+func releaseDuck() {
+	if ownSpeech.Swap(false) && speechDuck != nil {
+		speechDuck(false)
+	}
+}
+
 func nativeSpeech(text string, takeDialog bool) error {
 	if len([]rune(text)) > 1000 {
 		return errors.New("speech text too long")
+	}
+	if takeDialog {
+		holdDuck()
+		defer releaseDuck()
 	}
 	c, err := net.DialTimeout("tcp", ipcAddress(), 2*time.Second)
 	if err != nil {

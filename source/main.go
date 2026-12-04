@@ -455,6 +455,9 @@ func (s *Server) command(ctx context.Context, r request) response {
 			}
 			return response{State: &v}
 		}
+		if a == "like" || a == "dislike" {
+			holdDuck() // снимет speakOwned после «Поставила лайк»
+		}
 		cancelDialog()
 		if personalAction(a, q) {
 			// Anna's «мои лайки» play from her account: wait for the
@@ -920,7 +923,9 @@ func (s *Server) voiceLoop(ctx context.Context) {
 				p := s.player
 				s.mu.Unlock()
 				if p != nil {
-					if ev.State == 0 {
+					// Свою речь («Поставила лайк», «что играет») Алиса начинает после отмены диалога, уже в
+					// состоянии 0: без ownSpeech громкость вернулась бы до фразы и смешалась с ней.
+					if ev.State == 0 && !ownSpeech.Load() {
 						p.send("volume 1")
 					} else {
 						p.send("volume 0.2")
@@ -987,6 +992,9 @@ func (s *Server) voiceLoop(ctx context.Context) {
 				routedRequests = append(routedRequests, ev.RequestID)
 				if len(routedRequests) > 64 {
 					routedRequests = routedRequests[1:]
+				}
+				if a == "like" || a == "dislike" {
+					holdDuck() // до отмены: она переводит Алису в «свободна», и музыка рывком вернулась бы
 				}
 				// A final ASR result can precede BUSY. Cancel on the existing
 				// event connection before the cloud starts its player or subscription speech.
@@ -1086,6 +1094,19 @@ func serve() error {
 	httpServer := &http.Server{Addr: relayAddr, Handler: http.HandlerFunc(s.relay), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpServer.ListenAndServe() }()
+	speechDuck = func(on bool) {
+		s.mu.Lock()
+		p := s.player
+		s.mu.Unlock()
+		if p == nil {
+			return
+		}
+		if on {
+			p.send("volume 0.2")
+		} else if s.aliceIdle.Load() {
+			p.send("volume 1")
+		}
+	}
 	go s.voiceLoop(ctx)
 	go s.mediaLoop(ctx)
 	go s.castLoop(ctx)
