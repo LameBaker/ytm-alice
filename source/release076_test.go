@@ -80,7 +80,7 @@ func TestFinalVoiceCommandCancelsBeforeBusy(t *testing.T) {
 	}
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(3 * time.Second))
-	if err := frameWrite(conn, aliceStateFrame(1, "Алиса стоп", "stop-one", true)); err != nil {
+	if err := frameWrite(conn, aliceStateFrame(1, "Алиса выключи музыку", "stop-one", true)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := frameRead(conn); err != nil {

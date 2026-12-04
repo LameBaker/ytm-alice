@@ -276,6 +276,9 @@ func (s *Server) command(ctx context.Context, r request) response {
 		if r.Action == "play" && !isLikedQuery(r.Query) && !strings.HasPrefix(lower, "альбом ") && !strings.HasPrefix(lower, "плейлист ") && !strings.Contains(r.Query, "list=") {
 			index = 0
 		}
+		if index == 0 && !r.Single {
+			tracks = distinctSongs(tracks)
+		}
 		s.installQueueLocked(singleTrack(tracks, r.Single), index)
 		s.state.PositionMS = 0
 		s.saveLocked()
@@ -729,7 +732,7 @@ func voiceAction(text string) (string, string, bool) {
 	if q == "поставь мои лайки" || q == "включи мои лайки" || q == "включи понравившиеся" {
 		return "play", "мои лайки", true
 	}
-	controls := map[string]string{"дальше": "next", "следующий трек": "next", "следующая песня": "next", "назад": "previous", "предыдущий трек": "previous", "предыдущая песня": "previous", "пауза": "pause", "поставь на паузу": "pause", "продолжи": "resume", "продолжи музыку": "resume", "стоп": "stop", "выключи музыку": "stop", "выключи ютуб": "stop", "что сейчас играет": "what", "что играет": "what"}
+	controls := map[string]string{"дальше": "next", "следующий трек": "next", "следующая песня": "next", "назад": "previous", "предыдущий трек": "previous", "предыдущая песня": "previous", "пауза": "pause", "поставь на паузу": "pause", "продолжи": "resume", "продолжай": "resume", "продолжи музыку": "resume", "стоп": "pause", "выключи музыку": "stop", "выключи ютуб": "stop", "что сейчас играет": "what", "что играет": "what"}
 	if a, ok := controls[q]; ok {
 		return a, "", true
 	}

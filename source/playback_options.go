@@ -231,7 +231,13 @@ func (led *playbackIndicator) update(dark bool) {
 	for _, brightness := range led.paths {
 		trigger := filepath.Join(filepath.Dir(brightness), "trigger")
 		if _, owned := led.triggers[trigger]; owned {
-			continue // The detached firmware driver cannot relight this node.
+			// Local patch: on the Lite (micro) the ring's trigger is already
+			// "none" and maind writes brightness itself, e.g. the blue
+			// Bluetooth-source light a moment after playback starts.
+			if raw, err := os.ReadFile(brightness); err == nil && strings.TrimSpace(string(raw)) != "0" {
+				_ = os.WriteFile(brightness, []byte("0"), 0)
+			}
+			continue
 		}
 		raw, err := os.ReadFile(trigger)
 		if err != nil {

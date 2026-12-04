@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -18,7 +19,23 @@ const mediaPath = dbus.ObjectPath("/org/mpris/MediaPlayer2")
 const mediaRootInterface = "org.mpris.MediaPlayer2"
 const mediaPlayerInterface = mediaRootInterface + ".Player"
 
-type mediaPlayer struct{ server *Server }
+type mediaPlayer struct {
+	server *Server
+	// Previous state: maind answers one voice "назад" with two AVRCP Previous
+	// ~100 ms apart (the phone convention: first to the track start, second
+	// to the previous track). Restarting first keeps the pair one track back.
+	prevMu      sync.Mutex
+	prevAt      time.Time
+	prevStepped bool
+	now         func() time.Time
+}
+
+// previousRestartMS: Previous later than this into a track restarts it.
+// previousPairWindow: a second Previous within it is the other half of maind's pair.
+const (
+	previousRestartMS  = 3000
+	previousPairWindow = 1500 * time.Millisecond
+)
 
 func (m *mediaPlayer) command(action, query string) *dbus.Error {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -28,12 +45,39 @@ func (m *mediaPlayer) command(action, query string) *dbus.Error {
 	}
 	return nil
 }
-func (m *mediaPlayer) Play() *dbus.Error                            { return m.command("resume", "") }
-func (m *mediaPlayer) Pause() *dbus.Error                           { return m.command("pause", "") }
-func (m *mediaPlayer) PlayPause() *dbus.Error                       { return m.command("toggle", "") }
-func (m *mediaPlayer) Stop() *dbus.Error                            { return m.command("stop", "") }
-func (m *mediaPlayer) Next() *dbus.Error                            { return m.command("next", "") }
-func (m *mediaPlayer) Previous() *dbus.Error                        { return m.command("previous", "") }
+func (m *mediaPlayer) Play() *dbus.Error      { return m.command("resume", "") }
+func (m *mediaPlayer) Pause() *dbus.Error     { return m.command("pause", "") }
+func (m *mediaPlayer) PlayPause() *dbus.Error { return m.command("toggle", "") }
+func (m *mediaPlayer) Stop() *dbus.Error      { return m.command("stop", "") }
+func (m *mediaPlayer) Next() *dbus.Error      { return m.command("next", "") }
+func (m *mediaPlayer) Previous() *dbus.Error {
+	m.prevMu.Lock()
+	defer m.prevMu.Unlock()
+	now := time.Now()
+	if m.now != nil {
+		now = m.now()
+	}
+	recent := !m.prevAt.IsZero() && now.Sub(m.prevAt) < previousPairWindow
+	s := m.server.snapshot()
+	switch {
+	case recent && m.prevStepped, recent && s.Index <= 0:
+		// Second half of the pair: the first one already stepped back, or the
+		// queue start was restarted — stepping again would go two tracks back.
+		return nil
+	case s.Index > 0 && (recent || s.PositionMS <= previousRestartMS):
+		m.prevAt, m.prevStepped = now, true
+		return m.command("previous", "")
+	default:
+		// Into the track, or the first track of the queue: back to its start.
+		m.prevAt, m.prevStepped = now, false
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		if result := m.server.command(ctx, request{Action: "seek", PositionMS: 0}); result.Error != "" {
+			return dbus.MakeFailedError(errors.New(result.Error))
+		}
+		return nil
+	}
+}
 func (m *mediaPlayer) OpenUri(uri string) *dbus.Error               { return m.command("play", uri) }
 func (*mediaPlayer) SeekOffset(int64) *dbus.Error                   { return mediaUnsupported() }
 func (*mediaPlayer) SetPosition(dbus.ObjectPath, int64) *dbus.Error { return mediaUnsupported() }
