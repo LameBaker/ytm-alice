@@ -17,7 +17,7 @@ import (
 // Personal requests of a YouTube TV sign-in. The Music web client rejects TV
 // tokens (HTTP 400), so these go to the TVHTML5 client on www.youtube.com and
 // return tileRenderer items instead of Music shelves.
-var tvEndpoints = map[string]bool{"browse": true, "next": true}
+var tvEndpoints = map[string]bool{"browse": true, "next": true, "like/like": true, "like/dislike": true}
 
 // Albums and Music pages exist only in the Music client; read them publicly.
 func tvServes(endpoint string, body map[string]any) bool {
@@ -231,4 +231,20 @@ func (c *Catalog) tvAccountInfo(ctx context.Context, auth *Credentials) (*YouTub
 	}
 	walk(data)
 	return &account, nil
+}
+
+// rate ставит лайк («like/like») или дизлайк («like/dislike») треку от аккаунта запроса (профиль говорящего).
+// Вход TV и cookies принимают одно и то же тело; проба 04.12.2026: лайк виден в LM и LL, снимается «like/removelike».
+func (c *Catalog) rate(ctx context.Context, endpoint, id string) error {
+	if !videoID.MatchString(id) {
+		return errors.New("неверный ID трека")
+	}
+	if err := c.requireAuth(ctx); err != nil {
+		return err
+	}
+	if _, err := c.request(ctx, endpoint, map[string]any{"target": map[string]any{"videoId": id}}); err != nil {
+		return err
+	}
+	c.clearPrivateCache()
+	return nil
 }

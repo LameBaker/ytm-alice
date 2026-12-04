@@ -315,6 +315,36 @@ func (s *Server) command(ctx context.Context, r request) response {
 		s.state.PositionMS = 0
 		s.mu.Unlock()
 		s.start(0, true)
+	case "like", "dislike":
+		v := s.snapshot()
+		if len(v.Queue) == 0 || v.Index < 0 || v.Index >= len(v.Queue) {
+			return response{Error: "плеер не запущен"}
+		}
+		t := v.Queue[v.Index]
+		endpoint, said := "like/like", "Поставила лайк"
+		if r.Action == "dislike" {
+			endpoint, said = "like/dislike", "Не буду такое ставить"
+		}
+		if e := s.catalog.rate(ctx, endpoint, t.ID); e != nil {
+			log.Print("rate failed: " + logSafe(e.Error()))
+			said = "Не получилось поставить оценку"
+			if r.Action == "dislike" {
+				r.Action = "like" // не переключать трек, раз оценка не встала
+			}
+		} else {
+			log.Printf("rate: %s %s", endpoint, t.ID)
+		}
+		go func() {
+			s.speechMu.Lock()
+			defer s.speechMu.Unlock()
+			if err := speakOwned(said); err != nil {
+				log.Print("rate announcement not confirmed")
+			}
+		}()
+		if r.Action == "dislike" {
+			return s.command(ctx, request{Action: "next"})
+		}
+		return response{State: &v}
 	case "next", "previous", "resume", "pause", "toggle", "stop", "seek", "announce-on", "announce-off":
 		s.mu.Lock()
 		s.lookupGeneration++
@@ -751,7 +781,7 @@ func voiceAction(text string) (string, string, bool) {
 	if q == "поставь мои лайки" || q == "включи мои лайки" || q == "включи понравившиеся" {
 		return "play", "мои лайки", true
 	}
-	controls := map[string]string{"дальше": "next", "следующий трек": "next", "следующая песня": "next", "назад": "previous", "предыдущий трек": "previous", "предыдущая песня": "previous", "пауза": "pause", "поставь на паузу": "pause", "продолжи": "resume", "продолжай": "resume", "продолжи музыку": "resume", "стоп": "pause", "выключи музыку": "stop", "выключи ютуб": "stop", "что сейчас играет": "what", "что играет": "what"}
+	controls := map[string]string{"дальше": "next", "следующий трек": "next", "следующая песня": "next", "назад": "previous", "предыдущий трек": "previous", "предыдущая песня": "previous", "пауза": "pause", "поставь на паузу": "pause", "продолжи": "resume", "продолжай": "resume", "продолжи музыку": "resume", "стоп": "pause", "выключи музыку": "stop", "выключи ютуб": "stop", "что сейчас играет": "what", "что играет": "what", "лайк": "like", "поставь лайк": "like", "лайкни": "like", "лайкни трек": "like", "лайкни песню": "like", "мне нравится": "like", "нравится": "like", "дизлайк": "dislike", "поставь дизлайк": "dislike", "мне не нравится": "dislike", "не нравится": "dislike"}
 	if a, ok := controls[q]; ok {
 		return a, "", true
 	}

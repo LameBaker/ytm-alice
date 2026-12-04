@@ -360,7 +360,7 @@ func (c *Catalog) listProfiles() []ProfileInfo {
 // personalAction is a request that reads one person's library.
 func personalAction(action, query string) bool {
 	switch action {
-	case "recommendations", "liked", "playlists", "playlist":
+	case "recommendations", "liked", "playlists", "playlist", "like", "dislike":
 		return true
 	case "play":
 		return isLikedQuery(query)
