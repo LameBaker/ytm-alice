@@ -90,13 +90,15 @@ type Catalog struct {
 	authEpoch     atomic.Uint64
 	authResult    AuthStatus
 	authCheckedAt time.Time
+	// Named sign-ins (Owner, Anna); see profiles.go.
+	profiles profileState
 	// YouTube TV client and its short-lived access token (see tv_oauth.go).
-	tvMu          sync.Mutex
-	tvClient      tvClient
-	tvClientAt    time.Time
-	tvAccess      string
-	tvAccessFor   string
-	tvAccessUntil time.Time
+	tvMu       sync.Mutex
+	tvClient   tvClient
+	tvClientAt time.Time
+	// Access tokens by refresh token: one per profile, so switching between
+	// Owner and Anna does not refresh the token every utterance.
+	tvAccess      map[string]tvAccessEntry
 	tvLoginMu     sync.Mutex
 	tvLogin       TVLoginState
 	tvLoginCancel context.CancelFunc

@@ -78,7 +78,7 @@ func TestAuthImportIsTransactionalPersistentAndLogoutRemovesIt(t *testing.T) {
 		}
 	}
 	c.cache["old"] = catalogEntry{tracks: []Track{{ID: "private-track"}}}
-	if err := c.logout(); err != nil || c.credentials() != nil || len(c.cache) != 0 {
+	if err := c.logout(""); err != nil || c.credentials() != nil || len(c.cache) != 0 {
 		t.Fatal("logout retained in-memory session or personal cache")
 	}
 	if _, err := os.Stat(credentialPath()); !os.IsNotExist(err) {

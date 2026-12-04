@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -40,6 +39,7 @@ type AuthStatus struct {
 	Method     string          `json:"method,omitempty"`  // cookies or tv
 	Cookies    bool            `json:"cookies,omitempty"` // a TV sign-in also has cookies for 18+
 	Account    *YouTubeAccount `json:"account,omitempty"`
+	Profile    string          `json:"profile,omitempty"` // active named sign-in, see profiles.go
 }
 
 func credentialPath() string { return filepath.Join(dataDir(), "youtube-session.json") }
@@ -137,28 +137,14 @@ func (c *Catalog) credentials() *Credentials {
 	return &copy
 }
 
+// loadAuth reads the session of the active profile (default after start).
 func (c *Catalog) loadAuth() error {
-	f, err := os.Open(credentialPath())
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return errors.New("не удалось открыть сохранённую сессию YouTube Music")
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return errors.New("файл сессии должен иметь права 600 и быть обычным файлом")
-	}
-	var auth Credentials
-	if err := json.NewDecoder(io.LimitReader(f, maxControlRequestBytes)).Decode(&auth); err != nil {
-		return errors.New("повреждён файл сессии YouTube Music; выполните login снова")
-	}
-	if err := auth.validate(); err != nil {
+	auth, err := readCredentials(profilePath(c.activeProfile()))
+	if err != nil || auth == nil {
 		return err
 	}
 	c.authMu.Lock()
-	c.auth = &auth
+	c.auth = auth
 	c.authMu.Unlock()
 	return nil
 }
@@ -169,12 +155,23 @@ func (c *Catalog) checkAuth(ctx context.Context, auth *Credentials) error {
 	return err
 }
 
+// replaceAuth replaces the session of the active profile.
 func (c *Catalog) replaceAuth(ctx context.Context, auth *Credentials) error {
+	return c.replaceProfileAuth(ctx, c.activeProfile(), auth)
+}
+func (c *Catalog) replaceProfileAuth(ctx context.Context, profile string, auth *Credentials) error {
 	c.authChange.Lock()
 	defer c.authChange.Unlock()
-	return c.replaceAuthLocked(ctx, auth)
+	return c.replaceAuthLocked(ctx, profile, auth)
 }
-func (c *Catalog) replaceAuthLocked(ctx context.Context, auth *Credentials) error {
+
+// replaceAuthLocked checks and saves a profile's session; the profile need
+// not be active (a TV sign-in for Anna while Owner listens).
+func (c *Catalog) replaceAuthLocked(ctx context.Context, profile string, auth *Credentials) error {
+	profile = profileKey(profile)
+	if err := validProfile(profile); err != nil {
+		return err
+	}
 	if err := auth.validate(); err != nil {
 		return err
 	}
@@ -188,10 +185,11 @@ func (c *Catalog) replaceAuthLocked(ctx context.Context, auth *Credentials) erro
 	if err != nil {
 		return err
 	} // Keep the old session untouched if validation fails.
-	if err := os.MkdirAll(dataDir(), 0700); err != nil {
+	path := profilePath(profile)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return errors.New("не удалось создать каталог сессии")
 	}
-	f, err := os.CreateTemp(dataDir(), ".youtube-session-*")
+	f, err := os.CreateTemp(filepath.Dir(path), ".youtube-session-*")
 	if err != nil {
 		return errors.New("не удалось сохранить сессию")
 	}
@@ -205,46 +203,59 @@ func (c *Catalog) replaceAuthLocked(ctx context.Context, auth *Credentials) erro
 		err = closeErr
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), credentialPath())
+		err = os.Rename(f.Name(), path)
 	}
 	if err != nil {
 		return errors.New("не удалось записать сессию; прежняя сохранена")
 	}
 	c.authMu.Lock()
-	c.auth = &copy
-	c.authResult = AuthStatus{Configured: true, Checked: true, Valid: true, Account: account}
-	c.authCheckedAt = time.Now()
-	c.authEpoch.Add(1)
+	active := profileKey(c.profiles.active) == profile
+	c.storeProfileAuthLocked(profile, &copy, AuthStatus{Configured: true, Checked: true, Valid: true, Account: account}, time.Now())
 	c.authMu.Unlock()
-	c.clearPrivateCache()
+	if active {
+		c.clearPrivateCache()
+	}
 	return nil
 }
 
-// importAuth adds browser cookies to a TV sign-in instead of replacing it.
-func (c *Catalog) importAuth(ctx context.Context, auth *Credentials) error {
+// importAuth adds browser cookies to a TV sign-in of the same profile
+// instead of replacing it.
+func (c *Catalog) importAuth(ctx context.Context, profile string, auth *Credentials) error {
 	c.authChange.Lock()
 	defer c.authChange.Unlock()
-	if current := c.credentials(); current.isTV() && auth != nil && !auth.isTV() {
+	current, err := c.profileCredentials(profile)
+	if err != nil {
+		return err
+	}
+	if current.isTV() && auth != nil && !auth.isTV() {
 		merged := *current
 		merged.Cookie, merged.AuthUser, merged.PageID = auth.Cookie, auth.AuthUser, auth.PageID
 		auth = &merged
 	}
-	return c.replaceAuthLocked(ctx, auth)
+	return c.replaceAuthLocked(ctx, profile, auth)
 }
 
-func (c *Catalog) logout() error {
+func (c *Catalog) logout(profile string) error {
+	profile = profileKey(profile)
+	if err := validProfile(profile); err != nil {
+		return err
+	}
 	c.authChange.Lock()
 	defer c.authChange.Unlock()
-	if err := os.Remove(credentialPath()); err != nil && !os.IsNotExist(err) {
+	if err := os.Remove(profilePath(profile)); err != nil && !os.IsNotExist(err) {
 		return errors.New("не удалось удалить сохранённую сессию")
 	}
 	c.authMu.Lock()
-	c.auth = nil
-	c.authResult = AuthStatus{}
-	c.authCheckedAt = time.Time{}
-	c.authEpoch.Add(1)
+	active := profileKey(c.profiles.active) == profile
+	c.storeProfileAuthLocked(profile, nil, AuthStatus{}, time.Time{})
+	if !active {
+		// A removed named profile is unknown again, not an empty one.
+		delete(c.profiles.parked, profile)
+	}
 	c.authMu.Unlock()
-	c.clearPrivateCache()
+	if active {
+		c.clearPrivateCache()
+	}
 	c.forgetTVAccess()
 	return nil
 }
@@ -276,6 +287,8 @@ func (s *Server) authCommand(ctx context.Context, r request) response {
 			}
 		}
 		return response{Accounts: accounts}
+	case "auth-profile":
+		return s.profileCommand(r.Query)
 	case "auth-select":
 		if err := s.catalog.switchAccount(ctx, r.Query); err != nil {
 			return s.catalogError(err)
@@ -283,13 +296,13 @@ func (s *Server) authCommand(ctx context.Context, r request) response {
 		status := s.catalog.authStatus()
 		return response{Auth: &status}
 	case "auth-import":
-		if err := s.catalog.importAuth(ctx, r.Auth); err != nil {
+		if err := s.catalog.importAuth(ctx, r.Query, r.Auth); err != nil {
 			return response{Error: err.Error()}
 		}
 		status := s.catalog.authStatus()
 		return response{Auth: &status}
 	case "auth-tv-start":
-		login, err := s.catalog.startTVLogin(ctx)
+		login, err := s.catalog.startTVLogin(ctx, r.Query)
 		if err != nil {
 			return response{Error: err.Error()}
 		}
@@ -298,8 +311,13 @@ func (s *Server) authCommand(ctx context.Context, r request) response {
 		login := s.catalog.tvLoginStatus()
 		out := response{TVLogin: &login}
 		if login.Status == "done" {
-			status := s.catalog.authStatus()
-			out.Auth = &status
+			// The status of the profile that signed in, not of the one
+			// that happens to be active.
+			if status := s.catalog.authStatus(); status.Profile == profileKey(login.Profile) {
+				out.Auth = &status
+			} else {
+				out.Profiles = s.catalog.listProfiles()
+			}
 		}
 		return out
 	case "auth-tv-cancel":
@@ -307,14 +325,15 @@ func (s *Server) authCommand(ctx context.Context, r request) response {
 		return response{TVLogin: &TVLoginState{Status: "idle"}}
 	case "auth-logout":
 		s.catalog.cancelTVLogin()
-		if err := s.catalog.logout(); err != nil {
+		if err := s.catalog.logout(r.Query); err != nil {
 			return response{Error: err.Error()}
 		}
 		// Do not keep stale personal search results selectable after logout.
 		s.mu.Lock()
 		s.latestSearch = nil
 		s.mu.Unlock()
-		return response{Auth: &AuthStatus{}}
+		status := s.catalog.authStatus()
+		return response{Auth: &status, Profiles: s.catalog.listProfiles()}
 	case "auth-check":
 		auth := s.catalog.credentials()
 		err := s.catalog.checkAuth(ctx, auth)
@@ -325,12 +344,15 @@ func (s *Server) authCommand(ctx context.Context, r request) response {
 		return response{Auth: &status}
 	default:
 		status := s.catalog.authStatus()
-		return response{Auth: &status}
+		return response{Auth: &status, Profiles: s.catalog.listProfiles(), Hint: s.catalog.lastHint()}
 	}
 
 }
 
 func printAuth(status *AuthStatus) {
+	if status.Profile != "" && status.Profile != defaultProfile {
+		fmt.Printf("Профиль: %s. ", status.Profile)
+	}
 	switch {
 	case !status.Configured:
 		fmt.Println("YouTube Music: вход не выполнен. ytm-alice login")

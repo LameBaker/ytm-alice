@@ -209,10 +209,17 @@ func (c *Catalog) rememberTVAccess(token *TVToken, access string, expiresIn int)
 		return
 	}
 	c.tvMu.Lock()
-	c.tvAccess, c.tvAccessFor = access, token.RefreshToken
+	if c.tvAccess == nil || len(c.tvAccess) >= 8 {
+		c.tvAccess = map[string]tvAccessEntry{}
+	}
 	// Refresh a minute early so a long request does not cross the expiry.
-	c.tvAccessUntil = time.Now().Add(time.Duration(expiresIn)*time.Second - time.Minute)
+	c.tvAccess[token.RefreshToken] = tvAccessEntry{access: access, until: time.Now().Add(time.Duration(expiresIn)*time.Second - time.Minute)}
 	c.tvMu.Unlock()
+}
+
+type tvAccessEntry struct {
+	access string
+	until  time.Time
 }
 
 // tvAccessToken returns a short-lived access token, refreshing it when needed.
@@ -221,10 +228,9 @@ func (c *Catalog) tvAccessToken(ctx context.Context, token *TVToken) (string, er
 		return "", err
 	}
 	c.tvMu.Lock()
-	if c.tvAccessFor == token.RefreshToken && time.Now().Before(c.tvAccessUntil) {
-		access := c.tvAccess
+	if entry, ok := c.tvAccess[token.RefreshToken]; ok && time.Now().Before(entry.until) {
 		c.tvMu.Unlock()
-		return access, nil
+		return entry.access, nil
 	}
 	c.tvMu.Unlock()
 	var reply tvOAuthReply
@@ -244,6 +250,6 @@ func (c *Catalog) tvAccessToken(ctx context.Context, token *TVToken) (string, er
 
 func (c *Catalog) forgetTVAccess() {
 	c.tvMu.Lock()
-	c.tvAccess, c.tvAccessFor, c.tvAccessUntil = "", "", time.Time{}
+	c.tvAccess = nil
 	c.tvMu.Unlock()
 }

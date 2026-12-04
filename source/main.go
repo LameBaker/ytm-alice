@@ -86,6 +86,8 @@ type response struct {
 	Playlists  []Playlist       `json:"playlists,omitempty"`
 	Accounts   []YouTubeAccount `json:"accounts,omitempty"`
 	TVLogin    *TVLoginState    `json:"tv_login,omitempty"`
+	Profiles   []ProfileInfo    `json:"profiles,omitempty"`
+	Hint       *ProfileHint     `json:"profile_hint,omitempty"`
 	Settings   *Settings        `json:"settings,omitempty"`
 	WebAddr    string           `json:"web_addr,omitempty"`
 	LEDControl bool             `json:"led_control"`
@@ -137,6 +139,7 @@ type Server struct {
 	queueCast        bool
 	radioLoad        *radioLoad
 	aliceIdle        atomic.Bool
+	listenAt         atomic.Int64 // UnixNano when Alice last started listening (profiles.go)
 }
 
 func (s *Server) snapshot() State {
@@ -183,7 +186,7 @@ func (s *Server) command(ctx context.Context, r request) response {
 		return s.settingsCommand(r)
 	case "shuffle-on", "shuffle-off":
 		return s.shuffleQueue(r.Action == "shuffle-on")
-	case "auth-status", "auth-check", "auth-import", "auth-logout", "auth-discover", "auth-accounts", "auth-select", "auth-tv-start", "auth-tv-status", "auth-tv-cancel":
+	case "auth-status", "auth-check", "auth-import", "auth-logout", "auth-discover", "auth-accounts", "auth-select", "auth-tv-start", "auth-tv-status", "auth-tv-cancel", "auth-profile":
 		return s.authCommand(ctx, r)
 	case "playlists":
 		playlists, err := s.catalog.library(ctx)
@@ -416,6 +419,11 @@ func (s *Server) command(ctx context.Context, r request) response {
 			return response{State: &v}
 		}
 		cancelDialog()
+		if personalAction(a, q) {
+			// Anna's «мои лайки» play from her account: wait for the
+			// speaker hint from Quasar Bridge (profiles.go).
+			s.voiceProfile(ctx)
+		}
 		time.Sleep(120 * time.Millisecond)
 		return s.command(ctx, request{Action: a, Query: q})
 	default:
@@ -816,6 +824,7 @@ func (s *Server) voiceLoop(ctx context.Context) {
 	last := ""
 	lastTime := time.Time{}
 	var routedRequests, takenOver []string
+	aliceState := uint64(0)
 	take := func(c net.Conn, id string, req request, reason string) {
 		takenOver = append(takenOver, id)
 		if len(takenOver) > 64 {
@@ -829,6 +838,9 @@ func (s *Server) voiceLoop(ctx context.Context) {
 		go func() {
 			c, cancel := context.WithTimeout(ctx, 45*time.Second)
 			defer cancel()
+			if personalAction(req.Action, req.Query) {
+				s.voiceProfile(c)
+			}
 			if res := s.command(c, req); res.Error != "" {
 				log.Print("voice takeover failed: " + logSafe(res.Error))
 			}
@@ -852,6 +864,12 @@ func (s *Server) voiceLoop(ctx context.Context) {
 			}
 			ev := decodeAlice(raw)
 			if ev.HasState {
+				// A speaker hint older than this utterance belongs to
+				// someone else (profiles.go).
+				if ev.State == 1 && aliceState != 1 {
+					s.listenAt.Store(time.Now().UnixNano())
+				}
+				aliceState = ev.State
 				s.aliceIdle.Store(ev.State == 0)
 				s.mu.Lock()
 				p := s.player
@@ -1085,6 +1103,11 @@ func printResponse(out response, asJSON bool) {
 	}
 	if out.Auth != nil {
 		printAuth(out.Auth)
+		printProfiles(out.Profiles, out.Hint)
+		return
+	}
+	if out.Profiles != nil {
+		printProfiles(out.Profiles, out.Hint)
 		return
 	}
 	if out.Playlists != nil {
@@ -1121,8 +1144,10 @@ func help() {
   jump N                     включить трек из текущей очереди
   login                      импорт JSON-сессии из stdin (клиент ПК: Firefox)
   login tv                   вход по коду через YouTube TV с автообновлением входа
-  auth status | auth check   состояние / проверка входа
-  logout                     удалить сессию YouTube Music
+  login [tv] --profile ИМЯ   вход в именованный профиль (второй человек)
+  auth status | auth check   состояние / проверка входа, профили
+  auth profile ИМЯ           сделать профиль активным (default — основной)
+  logout [--profile ИМЯ]     удалить сессию YouTube Music (по умолчанию default)
   liked | playlists          лайки / личные плейлисты
   playlist ID                включить личный плейлист
   play "мои лайки"            включить понравившиеся
@@ -1245,23 +1270,37 @@ func main() {
 		}
 		return
 	case "auth":
+		if len(args) == 3 && args[1] == "profile" {
+			args = []string{"auth-profile", args[2]}
+			break
+		}
 		if len(args) != 2 || (args[1] != "status" && args[1] != "check") {
-			fmt.Fprintln(os.Stderr, "auth status|check")
+			fmt.Fprintln(os.Stderr, "auth status|check|profile ИМЯ")
 			os.Exit(2)
 		}
 		args = []string{"auth-" + args[1]}
 	case "logout":
-		args = []string{"auth-logout"}
+		profile, rest, ok := profileFlag(args[1:])
+		if !ok || len(rest) != 0 {
+			fmt.Fprintln(os.Stderr, "logout [--profile ИМЯ]")
+			os.Exit(2)
+		}
+		args = []string{"auth-logout", profile}
 	case "login":
-		if len(args) == 2 && args[1] == "tv" {
-			os.Exit(tvLoginCLI(asJSON))
+		profile, rest, ok := profileFlag(args[1:])
+		if !ok || len(rest) > 1 || (len(rest) == 1 && rest[0] != "tv") {
+			fmt.Fprintln(os.Stderr, "login [tv] [--profile ИМЯ]")
+			os.Exit(2)
+		}
+		if len(rest) == 1 {
+			os.Exit(tvLoginCLI(asJSON, profile))
 		}
 		var auth Credentials
 		if json.NewDecoder(io.LimitReader(os.Stdin, maxControlRequestBytes)).Decode(&auth) != nil {
 			fmt.Fprintln(os.Stderr, "нужен JSON сессии из stdin; на ПК: ytm-alice login")
 			os.Exit(2)
 		}
-		out, err := call(request{Action: "auth-import", Auth: &auth})
+		out, err := call(request{Action: "auth-import", Query: profile, Auth: &auth})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

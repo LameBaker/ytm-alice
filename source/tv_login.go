@@ -18,6 +18,7 @@ type TVLoginState struct {
 	VerificationURL string `json:"verification_url,omitempty"`
 	ExpiresAt       int64  `json:"expires_at,omitempty"`
 	Error           string `json:"error,omitempty"`
+	Profile         string `json:"profile,omitempty"`
 }
 
 // One poll interval step; tests shorten it.
@@ -53,7 +54,11 @@ func (c *Catalog) cancelTVLogin() {
 
 // startTVLogin requests a code and waits for it in the background, so the
 // control socket is not held for the minutes a person needs to enter it.
-func (c *Catalog) startTVLogin(ctx context.Context) (TVLoginState, error) {
+func (c *Catalog) startTVLogin(ctx context.Context, profile string) (TVLoginState, error) {
+	profile = profileKey(profile)
+	if err := validProfile(profile); err != nil {
+		return TVLoginState{}, err
+	}
 	c.cancelTVLogin()
 	client, err := c.tvClientCredentials(ctx)
 	if err != nil {
@@ -66,18 +71,18 @@ func (c *Catalog) startTVLogin(ctx context.Context) (TVLoginState, error) {
 		return TVLoginState{}, err
 	}
 	expires := time.Now().Add(time.Duration(code.ExpiresIn) * time.Second)
-	state := TVLoginState{Status: "waiting", UserCode: code.UserCode, VerificationURL: code.VerificationURL, ExpiresAt: expires.Unix()}
+	state := TVLoginState{Status: "waiting", UserCode: code.UserCode, VerificationURL: code.VerificationURL, ExpiresAt: expires.Unix(), Profile: profile}
 	wait, cancel := context.WithDeadline(context.Background(), expires)
 	c.tvLoginMu.Lock()
 	c.tvLoginID++
 	id := c.tvLoginID
 	c.tvLogin, c.tvLoginCancel = state, cancel
 	c.tvLoginMu.Unlock()
-	go c.waitTVLogin(wait, cancel, id, client, code, state, tvPollUnit)
+	go c.waitTVLogin(wait, cancel, id, profile, client, code, state, tvPollUnit)
 	return state, nil
 }
 
-func (c *Catalog) waitTVLogin(ctx context.Context, cancel context.CancelFunc, id uint64, client tvClient, code tvDeviceCode, state TVLoginState, unit time.Duration) {
+func (c *Catalog) waitTVLogin(ctx context.Context, cancel context.CancelFunc, id uint64, profile string, client tvClient, code tvDeviceCode, state TVLoginState, unit time.Duration) {
 	defer cancel()
 	interval := code.Interval
 	fail := func(err error) {
@@ -107,20 +112,21 @@ func (c *Catalog) waitTVLogin(ctx context.Context, cancel context.CancelFunc, id
 			fail(err)
 			return
 		}
-		// Keep working cookies of the previous sign-in for 18+ tracks.
-		if current := c.credentials(); current.cookieSession() != nil {
+		// Keep working cookies of the previous sign-in of the same profile
+		// for 18+ tracks; another person's cookies are never mixed in.
+		if current, _ := c.profileCredentials(profile); current.cookieSession() != nil {
 			hybrid := *current.cookieSession()
 			hybrid.TV = token
-			if c.replaceAuth(ctx, &hybrid) == nil {
-				c.setTVLogin(id, TVLoginState{Status: "done"})
+			if c.replaceProfileAuth(ctx, profile, &hybrid) == nil {
+				c.setTVLogin(id, TVLoginState{Status: "done", Profile: profile})
 				return
 			}
 		}
-		if err := c.replaceAuth(ctx, &Credentials{TV: token}); err != nil {
+		if err := c.replaceProfileAuth(ctx, profile, &Credentials{TV: token}); err != nil {
 			fail(err)
 			return
 		}
-		c.setTVLogin(id, TVLoginState{Status: "done"})
+		c.setTVLogin(id, TVLoginState{Status: "done", Profile: profile})
 		return
 	}
 }
@@ -128,8 +134,15 @@ func (c *Catalog) waitTVLogin(ctx context.Context, cancel context.CancelFunc, id
 func printTVLogin(state *TVLoginState) {
 	switch state.Status {
 	case "waiting":
+		if state.Profile != "" && state.Profile != defaultProfile {
+			fmt.Printf("Профиль %s. ", state.Profile)
+		}
 		fmt.Printf("Открой %s и введи код: %s\n", state.VerificationURL, state.UserCode)
 	case "done":
+		if state.Profile != "" && state.Profile != defaultProfile {
+			fmt.Printf("YouTube TV: вход выполнен (профиль %s).\n", state.Profile)
+			return
+		}
 		fmt.Println("YouTube TV: вход выполнен.")
 	case "failed":
 		fmt.Println("YouTube TV: " + state.Error)
@@ -139,8 +152,8 @@ func printTVLogin(state *TVLoginState) {
 }
 
 // tvLoginCLI prints the code and waits for the daemon to finish the sign-in.
-func tvLoginCLI(asJSON bool) int {
-	out, err := call(request{Action: "auth-tv-start"})
+func tvLoginCLI(asJSON bool, profile string) int {
+	out, err := call(request{Action: "auth-tv-start", Query: profile})
 	if err == nil && out.Error != "" {
 		err = errors.New(out.Error)
 	}

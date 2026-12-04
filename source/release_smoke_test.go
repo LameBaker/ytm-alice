@@ -41,7 +41,7 @@ func TestPublicDeviceCodeStartAndCancel(t *testing.T) {
 	defer cancel()
 	c := newCatalog()
 	defer c.cancelTVLogin()
-	state, err := c.startTVLogin(ctx)
+	state, err := c.startTVLogin(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}

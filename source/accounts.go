@@ -168,9 +168,10 @@ func (c *Catalog) authStatus() AuthStatus {
 	c.authMu.RLock()
 	defer c.authMu.RUnlock()
 	if c.auth == nil {
-		return AuthStatus{}
+		return AuthStatus{Profile: profileKey(c.profiles.active)}
 	}
 	status := c.authResult
+	status.Profile = profileKey(c.profiles.active)
 	status.Configured = true
 	status.Method = "cookies"
 	if c.auth.isTV() {
@@ -226,6 +227,7 @@ func responseLoggedOut(root any) bool {
 func (c *Catalog) switchAccount(ctx context.Context, selected string) error {
 	c.authChange.Lock()
 	defer c.authChange.Unlock()
+	profile := c.activeProfile()
 	auth := c.credentials()
 	if auth == nil {
 		return errNoAccount
@@ -240,7 +242,7 @@ func (c *Catalog) switchAccount(ctx context.Context, selected string) error {
 	for _, account := range accounts {
 		if account.AuthUser+":"+account.PageID == selected {
 			auth.AuthUser, auth.PageID = account.AuthUser, account.PageID
-			return c.replaceAuthLocked(ctx, auth)
+			return c.replaceAuthLocked(ctx, profile, auth)
 		}
 	}
 	return errors.New("Профиль не найден. Обнови список аккаунтов.")

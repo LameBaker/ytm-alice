@@ -77,13 +77,13 @@ func TestCookiesAreAddedToATVSignIn(t *testing.T) {
 	if err := c.replaceAuth(ctx, tvOnly()); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.importAuth(ctx, &Credentials{Cookie: "SAPISID=expired"}); err == nil || !strings.Contains(err.Error(), "18+") {
+	if err := c.importAuth(ctx, "", &Credentials{Cookie: "SAPISID=expired"}); err == nil || !strings.Contains(err.Error(), "18+") {
 		t.Fatalf("expired cookies accepted: %v", err)
 	}
 	if got := c.credentials(); !got.isTV() || got.Cookie != "" {
 		t.Fatal("a failed cookie import changed the TV sign-in")
 	}
-	if err := c.importAuth(ctx, &Credentials{Cookie: "SAPISID=valid"}); err != nil {
+	if err := c.importAuth(ctx, "", &Credentials{Cookie: "SAPISID=valid"}); err != nil {
 		t.Fatal(err)
 	}
 	got := c.credentials()
