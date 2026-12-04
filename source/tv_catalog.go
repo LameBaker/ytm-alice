@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"sort"
 	"strings"
@@ -172,6 +173,17 @@ func (c *Catalog) tvLibrary(ctx context.Context) ([]Playlist, error) {
 // The TV client has no Music home page. A radio from the latest liked track
 // is the closest personal mix it offers.
 func (c *Catalog) tvRecommendations(ctx context.Context) ([]Track, error) {
+	// «Мой микс» (RDMM) — персональная подборка YouTube по истории аккаунта, аналог «Моей волны»; вход TV её отдаёт,
+	// а главную YouTube Music (FEmusic_home, Supermix) — нет (HTTP 400, проба 04.12.2026). Пусто — радио от лайка, как было.
+	if d, e := c.request(ctx, "next", map[string]any{"playlistId": "RDMM", "isAudioOnly": true}); e == nil {
+		// Первым YouTube всегда ставит последнее из истории (обычно свежий лайк) и порядок не меняет — без него и
+		// вперемешку, чтобы каждое «включи ютуб» начиналось по-новому.
+		if mix := parseTileQueue(d, "RDMM"); len(mix) > 2 {
+			mix = mix[1:]
+			rand.Shuffle(len(mix), func(i, j int) { mix[i], mix[j] = mix[j], mix[i] })
+			return mix, nil
+		}
+	}
 	data, err := c.request(ctx, "browse", map[string]any{"browseId": "VLLM"})
 	if err != nil {
 		return nil, err
