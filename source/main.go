@@ -784,8 +784,11 @@ func voiceAction(text string) (string, string, bool) {
 	if q == "поставь мои лайки" || q == "включи мои лайки" || q == "включи понравившиеся" {
 		return "play", "мои лайки", true
 	}
-	controls := map[string]string{"дальше": "next", "следующий трек": "next", "следующая песня": "next", "назад": "previous", "предыдущий трек": "previous", "предыдущая песня": "previous", "пауза": "pause", "поставь на паузу": "pause", "продолжи": "resume", "продолжай": "resume", "продолжи музыку": "resume", "стоп": "pause", "выключи музыку": "stop", "выключи ютуб": "stop", "что сейчас играет": "what", "что играет": "what", "лайк": "like", "поставь лайк": "like", "лайкни": "like", "лайкни трек": "like", "лайкни песню": "like", "мне нравится": "like", "нравится": "like", "дизлайк": "dislike", "поставь дизлайк": "dislike", "мне не нравится": "dislike", "не нравится": "dislike"}
+	controls := map[string]string{"дальше": "next", "следующий трек": "next", "следующая песня": "next", "назад": "previous", "предыдущий трек": "previous", "предыдущая песня": "previous", "пауза": "pause", "поставь на паузу": "pause", "продолжи": "resume", "продолжай": "resume", "продолжи музыку": "resume", "стоп": "pause", "выключи музыку": "stop", "выключи ютуб": "stop", "что сейчас играет": "what", "что играет": "what"}
 	if a, ok := controls[q]; ok {
+		return a, "", true
+	}
+	if a, ok := rateAction(q); ok {
 		return a, "", true
 	}
 	for _, p := range []string{"включи на ютубе ", "включи в ютубе ", "включи на youtube ", "включи youtube music ", "включи ютуб музыку ", "включи ютуб ", "поставь на ютубе ", "поставь в ютубе ", "поставь на youtube ", "поставь youtube music ", "поставь ютуб ", "ютуб музыка ", "youtube music "} {

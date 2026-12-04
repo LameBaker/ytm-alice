@@ -6,6 +6,8 @@ func TestRateVoicePhrases(t *testing.T) {
 	for _, tc := range []struct{ phrase, action string }{
 		{"Алиса, лайк", "like"}, {"поставь лайк", "like"}, {"Мне нравится!", "like"}, {"лайкни песню", "like"},
 		{"дизлайк", "dislike"}, {"Алиса, мне не нравится", "dislike"}, {"не нравится", "dislike"},
+		{"нравится", "like"}, {"мне нравится эта песня", "like"}, {"лайкни эту песню", "like"},
+		{"не нравится этот трек", "dislike"}, {"дизлайкни", "dislike"}, {"поставь дизлайк", "dislike"},
 	} {
 		a, _, ok := voiceAction(tc.phrase)
 		if !ok || a != tc.action {

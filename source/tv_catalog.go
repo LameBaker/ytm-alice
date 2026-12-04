@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/rand"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -247,4 +248,21 @@ func (c *Catalog) rate(ctx context.Context, endpoint, id string) error {
 	}
 	c.clearPrivateCache()
 	return nil
+}
+
+// Фразы оценки — те же, что Quasar Bridge отдаёт Алисе (правило playback_control в конфиге Bridge): иначе фраза уйдёт
+// модели и до плеера не дойдёт. Меняешь здесь — поменяй и там.
+var (
+	likePhrase    = regexp.MustCompile(`^(?:(?:поставь )?лайк|лайкни(?: (?:эту |этот )?(?:песню|трек))?|(?:мне )?нравится(?: (?:эта |этот )?(?:песня|трек))?)$`)
+	dislikePhrase = regexp.MustCompile(`^(?:(?:поставь )?дизлайк|дизлайкни(?: (?:эту |этот )?(?:песню|трек))?|(?:мне )?не нравится(?: (?:эта |этот )?(?:песня|трек))?)$`)
+)
+
+func rateAction(q string) (string, bool) {
+	switch {
+	case likePhrase.MatchString(q):
+		return "like", true
+	case dislikePhrase.MatchString(q):
+		return "dislike", true
+	}
+	return "", false
 }
