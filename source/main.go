@@ -924,6 +924,11 @@ func (s *Server) voiceLoop(ctx context.Context) {
 				if v.Status != "playing" && v.Status != "paused" && v.Status != "buffering" && v.Status != "error" {
 					continue
 				}
+				// «Что играет» — только про играющий YouTube. На паузе под ним может
+				// играть другой источник (AirPlay через bt-proxy): трек называет Алиса.
+				if a == "what" && v.Status != "playing" && v.Status != "buffering" {
+					continue
+				}
 				// Native Bluetooth control already calls MPRIS; a second Next
 				// from our speech listener would skip two tracks.
 				if s.mediaConnected.Load() && (a == "next" || a == "previous" || a == "pause" || a == "resume") {
