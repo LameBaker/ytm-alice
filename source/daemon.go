@@ -215,6 +215,23 @@ func supervise() error {
 	if e := os.MkdirAll(runDir(), 0700); e != nil {
 		return e
 	}
+	// Local patch: one supervisor at a time. Two «daemon start» at
+	// once both saw no live supervisor and started one each; the second
+	// overwrote the PID file, so «daemon stop» stopped only one and the other
+	// kept restarting serve. The lock lives as long as this process and is
+	// taken before the PID file is written.
+	lock, e := os.OpenFile(filepath.Join(runDir(), "supervisor.lock"), os.O_RDWR|os.O_CREATE, 0600)
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	if e := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
+		if errors.Is(e, syscall.EWOULDBLOCK) {
+			log.Print("supervisor: another supervisor is running")
+			return nil
+		}
+		return e
+	}
 	pidFile := filepath.Join(runDir(), "supervisor.pid")
 	if e := os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0600); e != nil {
 		return e

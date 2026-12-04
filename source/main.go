@@ -45,7 +45,14 @@ func dataDir() string {
 	}
 	return filepath.Join(root, "var", "local.ytm-alice")
 }
-func runDir() string     { return "/tmp/ytm-alice-run" }
+func runDir() string {
+	// Local patch: tests run their supervisor in a temp directory,
+	// never next to a live one.
+	if d := os.Getenv("YTM_ALICE_RUN_DIR"); d != "" {
+		return d
+	}
+	return "/tmp/ytm-alice-run"
+}
 func socketPath() string { return filepath.Join(runDir(), "control.sock") }
 
 type State struct {
