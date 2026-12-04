@@ -81,8 +81,11 @@ func browseContents(root map[string]any) map[string]any {
 }
 
 func (c *Catalog) browsePages(ctx context.Context, id string, accept func(map[string]any)) error {
+	// A pinned request keeps its credentials; only an unpinned one can see
+	// the account change under it.
+	pinned := pinnedAuth(ctx) != nil
 	epoch := c.authEpoch.Load()
-	auth := c.credentials()
+	auth := c.credentialsFor(ctx)
 	body := map[string]any{"browseId": id}
 	seen := map[string]bool{}
 	for {
@@ -93,7 +96,7 @@ func (c *Catalog) browsePages(ctx context.Context, id string, accept func(map[st
 		if err != nil {
 			return err
 		}
-		if c.authEpoch.Load() != epoch {
+		if !pinned && c.authEpoch.Load() != epoch {
 			return errors.New("аккаунт изменился; повторите загрузку")
 		}
 		content := browseContents(page)
@@ -114,7 +117,7 @@ func (c *Catalog) recommendations(ctx context.Context) ([]Track, error) {
 	if err := c.requireAuth(ctx); err != nil {
 		return nil, err
 	}
-	if c.credentials().isTV() {
+	if c.credentialsFor(ctx).isTV() {
 		return c.tvRecommendations(ctx)
 	}
 	data, err := c.request(ctx, "browse", map[string]any{"browseId": "FEmusic_home"})

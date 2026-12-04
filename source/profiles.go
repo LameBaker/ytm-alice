@@ -124,20 +124,89 @@ func (c *Catalog) activeProfile() string {
 func (c *Catalog) profileCredentials(name string) (*Credentials, error) {
 	name = profileKey(name)
 	c.authMu.RLock()
-	if profileKey(c.profiles.active) == name {
-		c.authMu.RUnlock()
-		return c.credentials(), nil
-	}
-	if parked, ok := c.profiles.parked[name]; ok {
-		c.authMu.RUnlock()
-		if parked.auth == nil {
-			return nil, nil
-		}
-		copy := *parked.auth
-		return &copy, nil
-	}
+	auth, _, _, inMemory := c.profileAuthLocked(name)
 	c.authMu.RUnlock()
+	if inMemory {
+		return auth, nil
+	}
 	return readCredentials(profilePath(name))
+}
+
+// profileAuthLocked copies a profile's credentials and their check from
+// memory; inMemory=false means the profile is neither active nor parked and
+// lives only in its file. Callers hold authMu (local patch: the copy
+// is taken under the same lock as the "is it active" check, otherwise a voice
+// switch in between handed out the other person's session).
+func (c *Catalog) profileAuthLocked(name string) (auth *Credentials, result AuthStatus, checkedAt time.Time, inMemory bool) {
+	name = profileKey(name)
+	src, ok := c.profiles.parked[name]
+	if profileKey(c.profiles.active) == name {
+		src, ok = parkedAuth{auth: c.auth, result: c.authResult, checkedAt: c.authCheckedAt}, true
+	}
+	if !ok {
+		return nil, AuthStatus{}, time.Time{}, false
+	}
+	if src.auth != nil {
+		copy := *src.auth
+		auth = &copy
+	}
+	return auth, src.result, src.checkedAt, true
+}
+
+// A personal request is pinned to the profile chosen for it (local patch
+// a speaker hint of the next utterance switches the active profile
+// at any moment, yet Anna's «мои лайки» must read her library to the end.
+type authPinKey struct{}
+
+type authPin struct {
+	profile   string
+	auth      *Credentials
+	result    AuthStatus
+	checkedAt time.Time
+	epoch     uint64
+}
+
+func pinnedAuth(ctx context.Context) *authPin {
+	p, _ := ctx.Value(authPinKey{}).(*authPin)
+	return p
+}
+
+// pinProfile fixes a profile's credentials for every request made with ctx.
+func (c *Catalog) pinProfile(ctx context.Context, name string) context.Context {
+	name = profileKey(name)
+	c.authMu.RLock()
+	auth, result, checkedAt, inMemory := c.profileAuthLocked(name)
+	epoch := c.authEpoch.Load()
+	c.authMu.RUnlock()
+	if !inMemory {
+		// Unreadable or missing: no account, never the active one.
+		auth, _ = readCredentials(profilePath(name))
+	}
+	return context.WithValue(ctx, authPinKey{}, &authPin{profile: name, auth: auth, result: result, checkedAt: checkedAt, epoch: epoch})
+}
+
+// credentialsFor is credentials() unless ctx is pinned to a profile.
+func (c *Catalog) credentialsFor(ctx context.Context) *Credentials {
+	p := pinnedAuth(ctx)
+	if p == nil {
+		return c.credentials()
+	}
+	if p.auth == nil {
+		return nil
+	}
+	copy := *p.auth
+	return &copy
+}
+
+// cacheScope keys cached private results by account: the epoch and profile
+// of a pinned request, otherwise the active ones.
+func (c *Catalog) cacheScope(ctx context.Context) string {
+	if p := pinnedAuth(ctx); p != nil {
+		return fmt.Sprintf("%d:%s", p.epoch, p.profile)
+	}
+	c.authMu.RLock()
+	defer c.authMu.RUnlock()
+	return fmt.Sprintf("%d:%s", c.authEpoch.Load(), profileKey(c.profiles.active))
 }
 
 // storeProfileAuth records a checked (or removed) session of a profile.
@@ -288,8 +357,9 @@ func personalAction(action, query string) bool {
 // voiceProfile picks the account for a personal voice action: the hint of
 // this utterance when Bridge already sent it, otherwise wait briefly for it
 // and fall back to default. A hint from before the utterance started (another
-// person a few seconds ago) does not count.
-func (s *Server) voiceProfile(ctx context.Context) {
+// person a few seconds ago) does not count. The returned context is pinned to
+// the chosen profile: the next speaker's hint does not change this request.
+func (s *Server) voiceProfile(ctx context.Context) context.Context {
 	started := time.Unix(0, s.listenAt.Load())
 	if s.listenAt.Load() == 0 {
 		started = time.Time{}
@@ -304,31 +374,30 @@ func (s *Server) voiceProfile(ctx context.Context) {
 		if !at.IsZero() && time.Since(at) <= profileHintFresh && (started.IsZero() || !at.Before(started.Add(-time.Second))) {
 			if s.catalog.activeProfile() == name {
 				log.Printf("voice profile: %s (hint, waited %d ms)", name, time.Since(began).Milliseconds())
-				return
+				return s.catalog.pinProfile(ctx, name)
 			}
 			// The speaker has no profile here (auth-profile failed): their
 			// personal music is not the previous speaker's either.
-			s.fallbackProfile("hint " + name + " unknown")
-			return
+			return s.fallbackProfile(ctx, "hint "+name+" unknown")
 		}
 		select {
 		case <-wake:
 		case <-timer.C:
-			s.fallbackProfile("no fresh hint")
-			return
+			return s.fallbackProfile(ctx, "no fresh hint")
 		case <-ctx.Done():
-			return
+			return ctx
 		}
 	}
 }
 
-func (s *Server) fallbackProfile(reason string) {
+func (s *Server) fallbackProfile(ctx context.Context, reason string) context.Context {
 	changed, err := s.catalog.useProfile(defaultProfile)
 	if err != nil {
 		log.Print("voice profile: default not available: " + logSafe(err.Error()))
-		return
+	} else {
+		log.Printf("voice profile: %s (%s, switched=%t)", defaultProfile, reason, changed)
 	}
-	log.Printf("voice profile: %s (%s, switched=%t)", defaultProfile, reason, changed)
+	return s.catalog.pinProfile(ctx, defaultProfile)
 }
 
 // profileCommand handles auth-profile: Bridge names the speaker of an

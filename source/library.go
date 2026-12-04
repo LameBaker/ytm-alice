@@ -64,7 +64,7 @@ func (c *Catalog) library(ctx context.Context) ([]Playlist, error) {
 	if err := c.requireAuth(ctx); err != nil {
 		return nil, err
 	}
-	if c.credentials().isTV() {
+	if c.credentialsFor(ctx).isTV() {
 		return c.tvLibrary(ctx)
 	}
 	lists := []Playlist{}

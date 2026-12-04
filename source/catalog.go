@@ -275,7 +275,7 @@ func parseTracks(root any) []Track {
 	return tracks
 }
 func (c *Catalog) request(ctx context.Context, endpoint string, body map[string]any) (map[string]any, error) {
-	return c.requestWithAuth(ctx, endpoint, body, c.credentials())
+	return c.requestWithAuth(ctx, endpoint, body, c.credentialsFor(ctx))
 }
 func (c *Catalog) requestWithAuth(ctx context.Context, endpoint string, body map[string]any, auth *Credentials) (map[string]any, error) {
 	return c.requestWithClient(ctx, endpoint, body, auth, "WEB_REMIX")
@@ -350,7 +350,7 @@ func (c *Catalog) lookup(ctx context.Context, q string) ([]Track, error) {
 			return nil, err
 		}
 	}
-	key := fmt.Sprintf("%d:%s", c.authEpoch.Load(), queryKey)
+	key := c.cacheScope(ctx) + ":" + queryKey
 	c.mu.Lock()
 	hit, ok := c.cache[key]
 	c.mu.Unlock()
@@ -522,7 +522,7 @@ func withArtist(tracks []Track, artist string) []Track {
 	return tracks
 }
 func (c *Catalog) radio(ctx context.Context, id string) []Track {
-	auth := c.credentials()
+	auth := c.credentialsFor(ctx)
 	d, e := c.requestWithAuth(ctx, "next", map[string]any{"videoId": id, "playlistId": "RDAMVM" + id, "isAudioOnly": true}, auth)
 	if e != nil {
 		return nil

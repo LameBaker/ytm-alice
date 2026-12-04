@@ -193,13 +193,19 @@ func (c *Catalog) setAuthResult(auth *Credentials, account *YouTubeAccount, err 
 	c.authResult = AuthStatus{Configured: true, Checked: err == nil || errors.Is(err, errSessionExpired), Valid: err == nil, Expired: errors.Is(err, errSessionExpired), Account: account}
 }
 func (c *Catalog) requireAuth(ctx context.Context) error {
-	auth := c.credentials()
+	auth := c.credentialsFor(ctx)
 	if auth == nil {
 		return errNoAccount
 	}
-	c.authMu.RLock()
-	status, checked := c.authResult, c.authCheckedAt
-	c.authMu.RUnlock()
+	var status AuthStatus
+	var checked time.Time
+	if p := pinnedAuth(ctx); p != nil {
+		status, checked = p.result, p.checkedAt
+	} else {
+		c.authMu.RLock()
+		status, checked = c.authResult, c.authCheckedAt
+		c.authMu.RUnlock()
+	}
 	if status.Expired {
 		return errSessionExpired
 	}
